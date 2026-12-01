@@ -4,7 +4,7 @@ import { router } from 'expo-router';
 import { useState } from 'react';
 import { formatBirthdayInput } from '@/utils/birthday';
 import { loginDemoProfile, registerDemoProfile } from '@/storage/demo-profile';
-import { createFirebaseAccount, isFirebaseEmailVerified, loginFirebaseAccount } from '@/services/firebase';
+import { createFirebaseAccount, loginFirebaseAccount, loginWithGoogle } from '@/services/firebase';
 
 import {
     Alert,
@@ -46,23 +46,19 @@ export default function WelcomeScreen() {
   const [step, setStep] = useState<Step>(null);
 
   const [email, setEmail] = useState('');
-  const [code, setCode] = useState('');
   const [password, setPassword] = useState('');
   const [name, setName] = useState('');
   const [birthday, setBirthday] = useState('');
   const [photoUri, setPhotoUri] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
-  const [verificationSent, setVerificationSent] = useState(false);
 
   // Start a fresh signup
   function startSignup() {
     setEmail('');
-    setCode('');
     setPassword('');
     setName('');
     setBirthday('');
     setPhotoUri(null);
-    setVerificationSent(false);
     setStep('email');
   }
 
@@ -78,8 +74,8 @@ export default function WelcomeScreen() {
     setStep('verify');
   }
 
-  // STEP 2: Demo verification and password
-  function nextFromVerification() {
+  // STEP 2: Password authentication
+  function nextFromPassword() {
     if (password.length < 8 || !/[A-Za-z]/.test(password) || !/\d/.test(password)) {
       Alert.alert(
         'Invalid Password',
@@ -88,30 +84,13 @@ export default function WelcomeScreen() {
       return;
     }
 
-    if (!verificationSent) {
-      setSubmitting(true);
-      void createFirebaseAccount(email, password)
-        .then(() => {
-          setVerificationSent(true);
-          Alert.alert('Verification email sent', 'Open the link in your email, then return here and tap Next.');
-        })
-        .catch(error => Alert.alert('Could not send verification email', error instanceof Error ? error.message : 'Please try again.'))
-        .finally(() => setSubmitting(false));
-      return;
-    }
-
     setSubmitting(true);
-    void isFirebaseEmailVerified()
-      .then(verified => {
-        if (!verified) {
-          Alert.alert('Email not verified', 'Open the Firebase verification email, then return and tap Next again.');
-          return;
-        }
+    void createFirebaseAccount(email, password)
+      .then(() => {
         setPassword('');
-        setCode('');
         setStep('profile');
       })
-      .catch(error => Alert.alert('Could not check verification', error instanceof Error ? error.message : 'Please try again.'))
+      .catch(error => Alert.alert('Could not create account', error instanceof Error ? error.message : 'Please try again.'))
       .finally(() => setSubmitting(false));
   }
 
@@ -184,6 +163,21 @@ async function completeProfile() {
       router.replace('/home');
     } catch (error) { Alert.alert('Could not resume demo profile', error instanceof Error ? error.message : 'Please try again.'); }
     finally { setSubmitting(false); }
+  }
+
+  async function loginGoogle() {
+    if (submitting) return;
+    setSubmitting(true);
+    try {
+      const user = await loginWithGoogle();
+      if (user.email) {
+        try { await loginDemoProfile(user.email); } catch { /* Profile details can be completed later. */ }
+      }
+      setStep(null);
+      router.replace('/home');
+    } catch (error) {
+      Alert.alert('Google sign-in failed', error instanceof Error ? error.message : 'Please try again.');
+    } finally { setSubmitting(false); }
   }
 
 
@@ -308,7 +302,7 @@ async function completeProfile() {
                 </>
               )}
 
-              {/* VERIFICATION + PASSWORD */}
+              {/* PASSWORD */}
               {step === 'verify' && (
                 <>
                   <Text style={styles.stepLabel}>
@@ -316,28 +310,11 @@ async function completeProfile() {
                   </Text>
 
                   <Text style={styles.sheetTitle}>
-                    Verify your email
+                    Create a password
                   </Text>
 
                   <Text style={styles.description}>
-                    Create your password, then verify your email.
-                  </Text>
-
-                    <Text style={styles.demoHint}>
-                    {!verificationSent ? 'Tap Next to send a verification email.' : 'Open the email link, then tap Next to continue.'}
-                  </Text>
-
-                  <TextInput
-                    style={styles.input}
-                    placeholder={verificationSent ? 'Email verification is pending' : 'No code required'}
-                    editable={false}
-                    keyboardType="default"
-                    value={code}
-                    onChangeText={setCode}
-                  />
-
-                  <Text style={styles.fieldLabel}>
-                    Create a password
+                    Use at least 8 characters with both letters and numbers.
                   </Text>
 
                   <TextInput
@@ -349,8 +326,8 @@ async function completeProfile() {
                   />
 
                   <MainButton
-                    title={submitting ? 'Checking...' : verificationSent ? 'I verified my email — Next' : 'Send verification email'}
-                    onPress={nextFromVerification}
+                    title={submitting ? 'Creating...' : 'Next'}
+                    onPress={nextFromPassword}
                     disabled={submitting}
                   />
                 </>
@@ -479,13 +456,23 @@ async function completeProfile() {
                     onChangeText={setPassword}
                   />
 
-                  <Text style={styles.stepLabel}>Use the password you created. Your email must be verified first.</Text>
+                  <Text style={styles.stepLabel}>Use the password you created.</Text>
 
                   <MainButton
                     title={submitting ? 'Opening...' : 'Log In'}
                     onPress={() => { void login(); }}
                     disabled={submitting}
                   />
+
+                  <Text style={styles.orText}>or</Text>
+
+                  <Pressable
+                    style={styles.googleButton}
+                    disabled={submitting}
+                    onPress={() => { void loginGoogle(); }}
+                  >
+                    <Text style={styles.googleButtonText}>Continue with Google</Text>
+                  </Pressable>
                 </>
               )}
 
@@ -647,6 +634,25 @@ const styles = StyleSheet.create({
     color: '#465FA5',
     fontSize: 13,
     marginBottom: 12,
+  },
+  orText: {
+    color: '#777D8C',
+    textAlign: 'center',
+    marginVertical: 12,
+  },
+  googleButton: {
+    minHeight: 54,
+    borderRadius: 14,
+    borderWidth: 1,
+    borderColor: '#B8BECA',
+    backgroundColor: '#FFFFFF',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  googleButtonText: {
+    color: '#262D42',
+    fontSize: 16,
+    fontWeight: '600',
   },
   fieldLabel: {
     color: '#262D42',

@@ -1,10 +1,10 @@
 import { getApp, getApps, initializeApp } from 'firebase/app';
 import {
   getAuth,
-  reload,
-  sendEmailVerification,
   signInWithEmailAndPassword,
   createUserWithEmailAndPassword,
+  signInWithPopup,
+  GoogleAuthProvider,
   signOut,
   type User,
 } from 'firebase/auth';
@@ -24,24 +24,17 @@ const app = getApps().length ? getApp() : initializeApp(firebaseConfig);
 export const firebaseAuth = getAuth(app);
 
 export async function createFirebaseAccount(email: string, password: string): Promise<User> {
-  const credential = await createUserWithEmailAndPassword(firebaseAuth, email.trim(), password);
-  await sendEmailVerification(credential.user);
-  return credential.user;
-}
-
-export async function isFirebaseEmailVerified(): Promise<boolean> {
-  const user = firebaseAuth.currentUser;
-  if (!user) return false;
-  await reload(user);
-  return firebaseAuth.currentUser?.emailVerified === true;
+  return (await createUserWithEmailAndPassword(firebaseAuth, email.trim(), password)).user;
 }
 
 export async function loginFirebaseAccount(email: string, password: string): Promise<User> {
-  const credential = await signInWithEmailAndPassword(firebaseAuth, email.trim(), password);
-  await reload(credential.user);
-  if (!firebaseAuth.currentUser?.emailVerified) {
-    await signOut(firebaseAuth);
-    throw new Error('Please verify your email before logging in. Check your inbox and spam folder.');
+  return (await signInWithEmailAndPassword(firebaseAuth, email.trim(), password)).user;
+}
+
+export async function loginWithGoogle(): Promise<User> {
+  if (typeof window === 'undefined') {
+    throw new Error('Google sign-in is available in the web build. Native Google sign-in requires an Expo development build and OAuth client IDs.');
   }
+  const credential = await signInWithPopup(firebaseAuth, new GoogleAuthProvider());
   return credential.user;
 }
