@@ -1,221 +1,273 @@
+"""Local demo profiles/groups and full-frame landscape vlog processing."""
+
+from __future__ import annotations
+
+import json
+import logging
+import math
 import os
-import re
-from datetime import date, datetime
-from typing import Generator
+from pathlib import Path
+import shutil
+import subprocess
+import tempfile
 
-from fastapi import Depends, FastAPI, HTTPException
-from fastapi.middleware.cors import CORSMiddleware
-from pydantic import BaseModel, Field
-from sqlalchemy import Date, DateTime, ForeignKey, Integer, String, Text, create_engine, select
-from sqlalchemy.orm import DeclarativeBase, Mapped, Session, mapped_column, relationship, sessionmaker
+from fastapi import FastAPI, HTTPException, UploadFile
+from fastapi.responses import FileResponse
+from starlette.background import BackgroundTask
+from demo import create_demo_router
 
-
-DATABASE_URL = os.getenv("DATABASE_URL", "sqlite:///./timecapsule.db")
-engine_args = {"connect_args": {"check_same_thread": False}} if DATABASE_URL.startswith("sqlite") else {}
-engine = create_engine(DATABASE_URL, **engine_args)
-SessionLocal = sessionmaker(bind=engine, autoflush=False, autocommit=False)
-
-
-class Base(DeclarativeBase):
-    pass
+app = FastAPI(title="TimeCapsule LAN demo")
+logger = logging.getLogger("uvicorn.error")
+MAX_UPLOAD_BYTES = 32 * 1024 * 1024
+MAX_DURATION = 3.5  # Allow container/audio rounding around a 3-second recording.
 
 
-class User(Base):
-    __tablename__ = "users"
-    id: Mapped[int] = mapped_column(primary_key=True)
-    contact: Mapped[str] = mapped_column(String(255), unique=True, index=True)
-    handle: Mapped[str] = mapped_column(String(32), unique=True, index=True)
-    username: Mapped[str | None] = mapped_column(String(80), nullable=True)
-    password: Mapped[str] = mapped_column(String(255))  # Demo only; use Firebase Auth in production.
-    verified: Mapped[bool] = mapped_column(default=False)
+def require_tools() -> None:
+    if not all(shutil.which(tool) for tool in ("ffmpeg", "ffprobe")):
+        raise HTTPException(503, "Install FFmpeg on the Mac, then restart the backend.")
 
 
-class Group(Base):
-    __tablename__ = "groups"
-    id: Mapped[int] = mapped_column(primary_key=True)
-    name: Mapped[str] = mapped_column(String(120))
-    destination: Mapped[str] = mapped_column(String(120))
-    member_count: Mapped[int] = mapped_column(Integer, default=1)
+def run(command: list[str]) -> subprocess.CompletedProcess:
+    return subprocess.run(command, check=True, capture_output=True, timeout=30)
 
 
-class ScrapbookPage(Base):
-    __tablename__ = "scrapbook_pages"
-    id: Mapped[int] = mapped_column(primary_key=True)
-    group_id: Mapped[int] = mapped_column(ForeignKey("groups.id"))
-    title: Mapped[str] = mapped_column(String(160))
-    body: Mapped[str] = mapped_column(Text, default="")
-    background: Mapped[str] = mapped_column(String(32), default="#f6efe5")
-    group: Mapped[Group] = relationship()
+def probe(path: Path) -> dict:
+    return json.loads(run([
+        "ffprobe", "-v", "error", "-show_streams", "-show_format",
+        "-of", "json", str(path),
+    ]).stdout)
 
 
-class ItineraryEvent(Base):
-    __tablename__ = "itinerary_events"
-    id: Mapped[int] = mapped_column(primary_key=True)
-    group_id: Mapped[int] = mapped_column(ForeignKey("groups.id"))
-    title: Mapped[str] = mapped_column(String(160))
-    event_date: Mapped[date] = mapped_column(Date)
-    location: Mapped[str] = mapped_column(String(160), default="")
+def video_stream(info: dict) -> dict:
+    streams = [s for s in info["streams"] if s["codec_type"] == "video"]
+    if len(streams) != 1:
+        raise HTTPException(422, "Upload a recording with exactly one video stream.")
+    return streams[0]
 
 
-class StepCount(Base):
-    __tablename__ = "step_counts"
-    id: Mapped[int] = mapped_column(primary_key=True)
-    user_id: Mapped[int] = mapped_column(ForeignKey("users.id"))
-    day: Mapped[date] = mapped_column(Date)
-    steps: Mapped[int] = mapped_column(Integer, default=0)
+def rotation(stream: dict) -> float:
+    for side in stream.get("side_data_list", []):
+        if "rotation" in side:
+            return float(side["rotation"])
+    return float(stream.get("tags", {}).get("rotate", 0))
 
 
-class AccountCreate(BaseModel):
-    contact: str
-    handle: str
-    username: str | None = None
-    password: str = Field(min_length=8)
+def duration(info: dict) -> float:
+    return float(info["format"]["duration"])
 
 
-class VerifyRequest(BaseModel):
-    contact: str
-    code: str = Field(min_length=6, max_length=6)
+def display_dimensions(stream: dict) -> tuple[int, int]:
+    width, height = int(stream["width"]), int(stream["height"])
+    if round(rotation(stream) / 90) % 2:
+        width, height = height, width
+    return width, height
 
 
-class LoginRequest(BaseModel):
-    login: str
-    password: str
+def media_summary(info: dict) -> dict:
+    """Log technical stream information without recording captions or filenames."""
+    videos = []
+    audio = []
+    for stream in info.get("streams", []):
+        common = {key: stream.get(key) for key in (
+            "index", "codec_name", "start_time", "duration", "time_base", "nb_frames",
+        )}
+        if stream.get("codec_type") == "video":
+            videos.append({
+                **common,
+                "width": stream.get("width"), "height": stream.get("height"),
+                "sample_aspect_ratio": stream.get("sample_aspect_ratio"),
+                "r_frame_rate": stream.get("r_frame_rate"),
+                "avg_frame_rate": stream.get("avg_frame_rate"),
+                "rotation": rotation(stream),
+                "rotate_tag": stream.get("tags", {}).get("rotate"),
+                "display_matrices": [side for side in stream.get("side_data_list", [])
+                                     if "rotation" in side or "displaymatrix" in side],
+            })
+        elif stream.get("codec_type") == "audio":
+            audio.append({**common, **{key: stream.get(key) for key in (
+                "channels", "channel_layout", "sample_rate",
+            )}})
+    return {
+        "container_duration": info.get("format", {}).get("duration"),
+        "container_start_time": info.get("format", {}).get("start_time"),
+        "video": videos, "audio": audio,
+    }
 
 
-class GroupCreate(BaseModel):
-    name: str
-    destination: str
+def validate_output(source_info: dict, result: dict, expected_size: tuple[int, int], job: str) -> None:
+    stream = video_stream(result)
+    has_audio = any(s["codec_type"] == "audio" for s in source_info["streams"])
+    checks = {
+        "dimensions": (stream["width"], stream["height"]) == expected_size,
+        "rotation": math.isclose(rotation(stream) % 360, 0, abs_tol=0.001),
+        "square_pixels": stream.get("sample_aspect_ratio") == "1:1",
+        "duration": math.isfinite(duration(result)) and abs(duration(result) - duration(source_info)) <= 0.15,
+        "audio_preserved": not has_audio or any(s["codec_type"] == "audio" for s in result["streams"]),
+    }
+    diagnostics = {
+        "job": job, "failed_checks": [name for name, passed in checks.items() if not passed],
+        "checks": checks, "expected_dimensions": list(expected_size),
+        "duration_delta_seconds": duration(result) - duration(source_info),
+        "input": media_summary(source_info), "output": media_summary(result),
+    }
+    if not all(checks.values()):
+        logger.error("Vlog output validation failed: %s", json.dumps(diagnostics))
+        raise HTTPException(500, "The rotated video failed validation. Please retake the clip.")
+    logger.info("Vlog output validated: %s", json.dumps(diagnostics))
 
 
-class EventCreate(BaseModel):
-    group_id: int
-    title: str
-    event_date: date
-    location: str = ""
+def packet_summary(path: Path) -> dict:
+    packets = json.loads(run([
+        "ffprobe", "-v", "error", "-select_streams", "v:0", "-show_packets",
+        "-show_entries", "packet=pts_time,dts_time,duration_time", "-of", "json", str(path),
+    ]).stdout)["packets"]
+    return {
+        "count": len(packets), "first_decode_packets": packets[:3],
+        "last_decode_packets": packets[-3:],
+        "longest_duration_packet": max(packets, key=lambda p: float(p.get("duration_time", 0)), default=None),
+    }
 
 
-class StepsUpdate(BaseModel):
-    user_id: int
-    steps: int = Field(ge=0)
+def validate_source(info: dict) -> tuple[int, int]:
+    stream = video_stream(info)
+    angle = rotation(stream)
+    if not math.isfinite(angle) or not math.isclose(angle / 90, round(angle / 90), abs_tol=0.001):
+        raise HTTPException(422, "This recording has an unsupported orientation.")
+    width, height = display_dimensions(stream)
+    landscape_width, landscape_height = max(width, height), min(width, height)
+    if (
+        landscape_height <= 0 or landscape_width * 9 != landscape_height * 16
+        or width % 2 or height % 2
+    ):
+        raise HTTPException(422, "This recording has an unsupported aspect ratio. Please use 16:9 video quality.")
+    if stream.get("sample_aspect_ratio", "1:1") not in ("1:1", "N/A"):
+        raise HTTPException(422, "This recording has an unsupported pixel shape.")
+    if width * height > 3840 * 2160:
+        raise HTTPException(422, "The recording resolution is too large.")
+    length = duration(info)
+    if not math.isfinite(length) or not 0 < length <= MAX_DURATION:
+        raise HTTPException(422, "Upload a 3-second vlog recording.")
+    return landscape_width, landscape_height
 
 
-app = FastAPI(title="TimeCapsule API", version="0.1.0")
-app.add_middleware(CORSMiddleware, allow_origins=["*"], allow_credentials=True, allow_methods=["*"], allow_headers=["*"])
-
-
-def get_db() -> Generator[Session, None, None]:
-    db = SessionLocal()
+def rotate(source: Path, destination: Path) -> None:
+    source_info = probe(source)
+    job = source.parent.name
+    logger.info("Vlog input: %s", json.dumps({"job": job, "input": media_summary(source_info)}))
     try:
-        yield db
-    finally:
-        db.close()
-
-
-def seed_demo(db: Session) -> None:
-    if db.scalar(select(Group.id)):
-        return
-    group = Group(name="Maui 2026", destination="Maui, Hawaii", member_count=4)
-    db.add(group)
-    db.flush()
-    db.add(ScrapbookPage(group_id=group.id, title="First morning", body="Add photos, notes, and little moments here.", background="#f6efe5"))
-    db.add(ItineraryEvent(group_id=group.id, title="Sunrise beach walk", event_date=date.today(), location="Kihei Beach"))
-    db.commit()
-
-
-@app.on_event("startup")
-def startup() -> None:
-    Base.metadata.create_all(engine)
-    with SessionLocal() as db:
-        seed_demo(db)
+        expected_size = validate_source(source_info)
+    except HTTPException as error:
+        logger.error("Vlog input validation failed: %s", json.dumps({
+            "job": job, "reason": error.detail, "input": media_summary(source_info),
+        }))
+        raise
+    # FFmpeg honors the input display matrix (autorotate is enabled by default).
+    # Already-landscape recordings need no extra turn; portrait recordings keep
+    # the requested 90-degree counterclockwise conversion to full-frame 16:9.
+    display_width, display_height = display_dimensions(video_stream(source_info))
+    extra_ccw_turn = display_width < display_height
+    video_filter = "transpose=cclock,setsar=1" if extra_ccw_turn else "setsar=1"
+    logger.info("Vlog orientation plan: %s", json.dumps({
+        "job": job, "display_dimensions": [display_width, display_height],
+        "extra_counterclockwise_turn": extra_ccw_turn,
+        "expected_dimensions": list(expected_size), "video_filter": video_filter,
+    }))
+    # No scale, crop, pad, or frame-rate conversion is applied. Preserve the
+    # demuxer time base so variable-rate iPhone presentation timestamps survive.
+    # Encode without B-frames: some iPhone HEVC files pad the final DECODE sample
+    # well beyond the movie's edit-list duration. That sample can be an earlier
+    # PRESENTATION frame. Reordering it into the final output packet preserves
+    # its bogus duration and extends the MP4. Presentation-order output lets the
+    # muxer derive sample durations from successive timestamps, retaining every
+    # frame without copying that padded decode tail into the new movie. Bound
+    # each packet's hold duration to the source movie's presentation endpoint as
+    # well, including when its final presentation sample has a padded duration.
+    # setts changes duration metadata only: no PTS, DTS, or frame payload changes.
+    packet_duration = f"setts=duration=min(DURATION\\,{duration(source_info):.9f}/TB-PTS)"
+    run([
+        "ffmpeg", "-nostdin", "-hide_banner", "-loglevel", "error", "-y",
+        "-i", str(source), "-map", "0:v:0", "-map", "0:a:0?",
+        "-vf", video_filter, "-c:v", "libx264",
+        "-preset", "veryfast", "-crf", "18", "-pix_fmt", "yuv420p",
+        "-bf:v", "0", "-enc_time_base:v", "demux",
+        "-threads", "2", "-fps_mode:v", "passthrough", "-c:a", "aac", "-b:a", "128k",
+        "-bsf:v", packet_duration,
+        "-map_metadata", "-1", "-metadata:s:v:0", "rotate=0",
+        "-movflags", "+faststart", str(destination),
+    ])
+    result = probe(destination)
+    try:
+        validate_output(source_info, result, expected_size, job)
+    except HTTPException:
+        try:
+            logger.error("Vlog packet timing: %s", json.dumps({
+                "job": job, "input": packet_summary(source), "output": packet_summary(destination),
+            }))
+        except (subprocess.SubprocessError, ValueError, KeyError, TypeError):
+            logger.exception("Unable to inspect packet timing for %s", job)
+        raise
 
 
 @app.get("/health")
-def health() -> dict[str, str]:
-    return {"status": "ok", "service": "timecapsule-api"}
+def health() -> dict:
+    require_tools()
+    return {"status": "ok"}
 
 
-@app.post("/auth/account")
-def create_account(payload: AccountCreate, db: Session = Depends(get_db)) -> dict:
-    if not re.fullmatch(r"@[A-Za-z0-9_]{3,31}", payload.handle):
-        raise HTTPException(400, "Handle must start with @ and contain 3-31 letters, numbers, or underscores.")
-    if not re.search(r"[A-Za-z]", payload.password) or not re.search(r"\d", payload.password):
-        raise HTTPException(400, "Password must contain letters and numbers.")
-    if db.scalar(select(User).where((User.contact == payload.contact) | (User.handle == payload.handle))):
-        raise HTTPException(409, "Contact or handle is already registered.")
-    user = User(**payload.model_dump(), verified=False)
-    db.add(user)
-    db.commit()
-    db.refresh(user)
-    return {"id": user.id, "contact": user.contact, "handle": user.handle, "verification_required": True, "demo_code": "123456"}
+@app.post("/rotate")
+def rotate_upload(file: UploadFile) -> FileResponse:
+    require_tools()
+    folder = Path(tempfile.mkdtemp(prefix="timecapsule-"))
+    try:
+        source, output = folder / "input", folder / "rotated.mp4"
+        total = 0
+        with source.open("wb") as target:
+            while chunk := file.file.read(1024 * 1024):
+                total += len(chunk)
+                if total > MAX_UPLOAD_BYTES:
+                    raise HTTPException(413, "The recording exceeds the 32 MB limit.")
+                target.write(chunk)
+        if total == 0:
+            raise HTTPException(422, "The recording is empty.")
+        rotate(source, output)
+        return FileResponse(
+            output, media_type="video/mp4", filename="rotated.mp4",
+            headers={"Cache-Control": "no-store"},
+            background=BackgroundTask(shutil.rmtree, folder, ignore_errors=True),
+        )
+    except HTTPException:
+        shutil.rmtree(folder, ignore_errors=True)
+        raise
+    except subprocess.TimeoutExpired:
+        shutil.rmtree(folder, ignore_errors=True)
+        raise HTTPException(504, "Video processing timed out. Please try again.")
+    except subprocess.CalledProcessError:
+        shutil.rmtree(folder, ignore_errors=True)
+        logger.exception("FFmpeg/FFprobe could not process the recording")
+        raise HTTPException(422, "Unable to process this recording. Please retake the clip.")
+    except (ValueError, KeyError, TypeError):
+        shutil.rmtree(folder, ignore_errors=True)
+        raise HTTPException(422, "The recording has invalid video information.")
+    except Exception:
+        shutil.rmtree(folder, ignore_errors=True)
+        raise
+    finally:
+        file.file.close()
 
 
-@app.post("/auth/verify")
-def verify_account(payload: VerifyRequest, db: Session = Depends(get_db)) -> dict[str, bool]:
-    user = db.scalar(select(User).where(User.contact == payload.contact))
-    if not user or payload.code != "123456":
-        raise HTTPException(400, "Invalid verification code.")
-    user.verified = True
-    db.commit()
-    return {"verified": True}
+def validate_shared_video(path: Path) -> None:
+    require_tools()
+    try:
+        info = probe(path)
+        validate_source(info)
+        stream = video_stream(info)
+        if "mp4" not in info["format"].get("format_name", "") or stream.get("codec_name") != "h264" or not math.isclose(rotation(stream) % 360, 0, abs_tol=0.001) or stream["width"] * 9 != stream["height"] * 16:
+            raise HTTPException(422, "Prepare a physically horizontal 16:9 MP4 before saving.")
+    except (subprocess.CalledProcessError, ValueError, KeyError, TypeError):
+        raise HTTPException(422, "This recording is not a valid vlog video.")
 
 
-@app.post("/auth/login")
-def login(payload: LoginRequest, db: Session = Depends(get_db)) -> dict:
-    user = db.scalar(select(User).where((User.contact == payload.login) | (User.handle == payload.login)))
-    if not user or user.password != payload.password:
-        raise HTTPException(401, "Invalid login.")
-    if not user.verified:
-        raise HTTPException(403, "Account must be verified first.")
-    return {"id": user.id, "contact": user.contact, "handle": user.handle, "username": user.username}
-
-
-@app.get("/groups")
-def list_groups(db: Session = Depends(get_db)) -> list[dict]:
-    return [{"id": g.id, "name": g.name, "destination": g.destination, "member_count": g.member_count} for g in db.scalars(select(Group)).all()]
-
-
-@app.post("/groups")
-def create_group(payload: GroupCreate, db: Session = Depends(get_db)) -> dict:
-    group = Group(name=payload.name, destination=payload.destination, member_count=1)
-    db.add(group)
-    db.commit()
-    db.refresh(group)
-    return {"id": group.id, "name": group.name, "destination": group.destination, "member_count": group.member_count}
-
-
-@app.get("/scrapbook/{group_id}")
-def list_pages(group_id: int, db: Session = Depends(get_db)) -> list[dict]:
-    pages = db.scalars(select(ScrapbookPage).where(ScrapbookPage.group_id == group_id)).all()
-    return [{"id": p.id, "title": p.title, "body": p.body, "background": p.background} for p in pages]
-
-
-@app.get("/calendar/{group_id}")
-def list_events(group_id: int, db: Session = Depends(get_db)) -> list[dict]:
-    events = db.scalars(select(ItineraryEvent).where(ItineraryEvent.group_id == group_id).order_by(ItineraryEvent.event_date)).all()
-    return [{"id": e.id, "title": e.title, "event_date": e.event_date.isoformat(), "location": e.location} for e in events]
-
-
-@app.post("/calendar/events")
-def create_event(payload: EventCreate, db: Session = Depends(get_db)) -> dict:
-    event = ItineraryEvent(**payload.model_dump())
-    db.add(event)
-    db.commit()
-    db.refresh(event)
-    return {"id": event.id, "title": event.title, "event_date": event.event_date.isoformat(), "location": event.location}
-
-
-@app.get("/steps/{user_id}")
-def get_steps(user_id: int, db: Session = Depends(get_db)) -> dict:
-    row = db.scalar(select(StepCount).where((StepCount.user_id == user_id) & (StepCount.day == date.today())))
-    return {"date": date.today().isoformat(), "steps": row.steps if row else 0}
-
-
-@app.put("/steps")
-def update_steps(payload: StepsUpdate, db: Session = Depends(get_db)) -> dict:
-    row = db.scalar(select(StepCount).where((StepCount.user_id == payload.user_id) & (StepCount.day == date.today())))
-    if row:
-        row.steps = payload.steps
-    else:
-        db.add(StepCount(user_id=payload.user_id, day=date.today(), steps=payload.steps))
-    db.commit()
-    return {"date": date.today().isoformat(), "steps": payload.steps}
+app.include_router(create_demo_router(
+    Path(os.environ.get("TIMECAPSULE_DATA_DIR", str(Path(__file__).parent / "data"))),
+    validate_shared_video,
+))
