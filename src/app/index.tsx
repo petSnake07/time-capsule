@@ -4,6 +4,7 @@ import { router } from 'expo-router';
 import { useState } from 'react';
 import { formatBirthdayInput } from '@/utils/birthday';
 import { loginDemoProfile, registerDemoProfile } from '@/storage/demo-profile';
+import { createFirebaseAccount, isFirebaseEmailVerified, loginFirebaseAccount } from '@/services/firebase';
 
 import {
     Alert,
@@ -51,6 +52,7 @@ export default function WelcomeScreen() {
   const [birthday, setBirthday] = useState('');
   const [photoUri, setPhotoUri] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
+  const [verificationSent, setVerificationSent] = useState(false);
 
   // Start a fresh signup
   function startSignup() {
@@ -60,6 +62,7 @@ export default function WelcomeScreen() {
     setName('');
     setBirthday('');
     setPhotoUri(null);
+    setVerificationSent(false);
     setStep('email');
   }
 
@@ -77,21 +80,39 @@ export default function WelcomeScreen() {
 
   // STEP 2: Demo verification and password
   function nextFromVerification() {
-    if (code !== '123456') {
-      Alert.alert('Invalid Code', 'Use demo code 123456.');
-      return;
-    }
-
-    if (password.length < 8) {
+    if (password.length < 8 || !/[A-Za-z]/.test(password) || !/\d/.test(password)) {
       Alert.alert(
-        'Password Too Short',
-        'Enter at least 8 characters for the demo.'
+        'Invalid Password',
+        'Use at least 8 characters with both letters and numbers.'
       );
       return;
     }
 
-    setPassword('');
-    setStep('profile');
+    if (!verificationSent) {
+      setSubmitting(true);
+      void createFirebaseAccount(email, password)
+        .then(() => {
+          setVerificationSent(true);
+          Alert.alert('Verification email sent', 'Open the link in your email, then return here and tap Next.');
+        })
+        .catch(error => Alert.alert('Could not send verification email', error instanceof Error ? error.message : 'Please try again.'))
+        .finally(() => setSubmitting(false));
+      return;
+    }
+
+    setSubmitting(true);
+    void isFirebaseEmailVerified()
+      .then(verified => {
+        if (!verified) {
+          Alert.alert('Email not verified', 'Open the Firebase verification email, then return and tap Next again.');
+          return;
+        }
+        setPassword('');
+        setCode('');
+        setStep('profile');
+      })
+      .catch(error => Alert.alert('Could not check verification', error instanceof Error ? error.message : 'Please try again.'))
+      .finally(() => setSubmitting(false));
   }
 
   // Choose profile picture
@@ -151,9 +172,14 @@ async function completeProfile() {
 
   async function login() {
     if (submitting) return;
+    if (!email.trim() || !password) {
+      Alert.alert('Email and password required', 'Enter both fields to log in.');
+      return;
+    }
     setSubmitting(true);
     try {
-      await loginDemoProfile(email);
+      await loginFirebaseAccount(email, password);
+      try { await loginDemoProfile(email); } catch { /* Profile data may be stored only in Firebase/web storage. */ }
       setStep(null);
       router.replace('/home');
     } catch (error) { Alert.alert('Could not resume demo profile', error instanceof Error ? error.message : 'Please try again.'); }
@@ -294,18 +320,18 @@ async function completeProfile() {
                   </Text>
 
                   <Text style={styles.description}>
-                    Enter your six-digit verification code.
+                    Create your password, then verify your email.
                   </Text>
 
-                  <Text style={styles.demoHint}>
-                    Demo code: 123456 — no email is sent.
+                    <Text style={styles.demoHint}>
+                    {!verificationSent ? 'Tap Next to send a verification email.' : 'Open the email link, then tap Next to continue.'}
                   </Text>
 
                   <TextInput
                     style={styles.input}
-                    placeholder="6-digit code"
-                    keyboardType="number-pad"
-                    maxLength={6}
+                    placeholder={verificationSent ? 'Email verification is pending' : 'No code required'}
+                    editable={false}
+                    keyboardType="default"
                     value={code}
                     onChangeText={setCode}
                   />
@@ -323,8 +349,9 @@ async function completeProfile() {
                   />
 
                   <MainButton
-                    title="Next"
+                    title={submitting ? 'Checking...' : verificationSent ? 'I verified my email — Next' : 'Send verification email'}
                     onPress={nextFromVerification}
+                    disabled={submitting}
                   />
                 </>
               )}
@@ -443,7 +470,16 @@ async function completeProfile() {
                     onChangeText={setEmail}
                   />
 
-                  <Text style={styles.stepLabel}>Demo profiles use your email to resume. No password is checked.</Text>
+                  <TextInput
+                    style={styles.input}
+                    placeholder="Password"
+                    placeholderTextColor="#626B7A"
+                    secureTextEntry
+                    value={password}
+                    onChangeText={setPassword}
+                  />
+
+                  <Text style={styles.stepLabel}>Use the password you created. Your email must be verified first.</Text>
 
                   <MainButton
                     title={submitting ? 'Opening...' : 'Log In'}

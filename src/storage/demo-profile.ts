@@ -1,12 +1,29 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { File } from 'expo-file-system';
+import { Platform } from 'react-native';
 import { CALENDAR_EVENTS_KEY, DEMO_PROFILE_KEY, VLOG_POSTS_KEY } from '@/constants/storage';
 import { DemoApiError, demoRequest, normalizeProfile } from '@/services/demo-api';
 import type { DemoProfile } from '@/types/demo';
 
+// GitHub Pages is a static host, so it cannot reach the local FastAPI server.
+// Keep account creation and login usable there with a local web-only demo mode.
+// A deployed app with EXPO_PUBLIC_API_URL still uses the real demo API.
+function usesLocalWebDemo() {
+  return Platform.OS === 'web' && !process.env.EXPO_PUBLIC_API_URL?.trim();
+}
+
+function localProfileId(email: string) {
+  const normalized = email.trim().toLowerCase();
+  return `web-${encodeURIComponent(normalized)}`;
+}
+
+function normalizeStoredProfile(profile: DemoProfile): DemoProfile {
+  return usesLocalWebDemo() ? profile : normalizeProfile(profile);
+}
+
 export async function readDemoProfile(): Promise<DemoProfile | null> {
   const raw = await AsyncStorage.getItem(DEMO_PROFILE_KEY);
-  return raw ? normalizeProfile(JSON.parse(raw)) : null;
+  return raw ? normalizeStoredProfile(JSON.parse(raw)) : null;
 }
 
 export async function userStorageKey(base: string): Promise<string> {
@@ -16,7 +33,7 @@ export async function userStorageKey(base: string): Promise<string> {
 
 async function storeProfile(profile: DemoProfile, expectedId?: string): Promise<DemoProfile> {
   if (expectedId && (await readDemoProfile())?.id !== expectedId) throw new Error('This demo profile is no longer active.');
-  const normalized = normalizeProfile(profile);
+  const normalized = normalizeStoredProfile(profile);
   await AsyncStorage.setItem(DEMO_PROFILE_KEY, JSON.stringify(normalized));
   return normalized;
 }
@@ -29,6 +46,11 @@ async function savePhoto(profile: DemoProfile, uri: string | null): Promise<Demo
 }
 
 export async function registerDemoProfile(input: Omit<DemoProfile, 'id'>): Promise<DemoProfile> {
+  if (usesLocalWebDemo()) {
+    const profile = await storeProfile({ ...input, id: localProfileId(input.email) });
+    return profile;
+  }
+
   // Store the assigned identity immediately so a failed photo upload can be retried.
   let profile = await storeProfile(await demoRequest<DemoProfile>('/profiles', { method: 'POST', body: input, userId: null }));
   if (input.photoUri) {
@@ -39,6 +61,14 @@ export async function registerDemoProfile(input: Omit<DemoProfile, 'id'>): Promi
 }
 
 export async function loginDemoProfile(email: string): Promise<DemoProfile> {
+  if (usesLocalWebDemo()) {
+    const profile = await readDemoProfile();
+    if (!profile || profile.email.trim().toLowerCase() !== email.trim().toLowerCase()) {
+      throw new Error('No local demo profile exists for this email. Create an account first.');
+    }
+    return profile;
+  }
+
   return storeProfile(await demoRequest<DemoProfile>('/profiles/login', { method: 'POST', body: { email }, userId: null }));
 }
 

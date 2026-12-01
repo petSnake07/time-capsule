@@ -1,0 +1,47 @@
+import { getApp, getApps, initializeApp } from 'firebase/app';
+import {
+  getAuth,
+  reload,
+  sendEmailVerification,
+  signInWithEmailAndPassword,
+  createUserWithEmailAndPassword,
+  signOut,
+  type User,
+} from 'firebase/auth';
+
+// These values identify the Firebase web app. They are safe to ship in a client
+// app; private service-account keys must never be placed here.
+const firebaseConfig = {
+  apiKey: 'AIzaSyBkbcpcFA64jSbkEjdZ8VzIjY1suIBjEzS8',
+  authDomain: 'timecapsule-59ff1.firebaseapp.com',
+  projectId: 'timecapsule-59ff1',
+  storageBucket: 'timecapsule-59ff1.firebasestorage.app',
+  messagingSenderId: '117813812100',
+  appId: '1:117813812100:web:067a025e93b18e96c95bd1',
+};
+
+const app = getApps().length ? getApp() : initializeApp(firebaseConfig);
+export const firebaseAuth = getAuth(app);
+
+export async function createFirebaseAccount(email: string, password: string): Promise<User> {
+  const credential = await createUserWithEmailAndPassword(firebaseAuth, email.trim(), password);
+  await sendEmailVerification(credential.user);
+  return credential.user;
+}
+
+export async function isFirebaseEmailVerified(): Promise<boolean> {
+  const user = firebaseAuth.currentUser;
+  if (!user) return false;
+  await reload(user);
+  return firebaseAuth.currentUser?.emailVerified === true;
+}
+
+export async function loginFirebaseAccount(email: string, password: string): Promise<User> {
+  const credential = await signInWithEmailAndPassword(firebaseAuth, email.trim(), password);
+  await reload(credential.user);
+  if (!firebaseAuth.currentUser?.emailVerified) {
+    await signOut(firebaseAuth);
+    throw new Error('Please verify your email before logging in. Check your inbox and spam folder.');
+  }
+  return credential.user;
+}
