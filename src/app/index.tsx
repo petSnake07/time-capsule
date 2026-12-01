@@ -51,6 +51,7 @@ export default function WelcomeScreen() {
   const [birthday, setBirthday] = useState('');
   const [photoUri, setPhotoUri] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
+  const [authError, setAuthError] = useState('');
 
   // Start a fresh signup
   function startSignup() {
@@ -59,6 +60,7 @@ export default function WelcomeScreen() {
     setName('');
     setBirthday('');
     setPhotoUri(null);
+    setAuthError('');
     setStep('email');
   }
 
@@ -71,6 +73,7 @@ export default function WelcomeScreen() {
       return;
     }
 
+    setAuthError('');
     setStep('verify');
   }
 
@@ -88,9 +91,14 @@ export default function WelcomeScreen() {
     void createFirebaseAccount(email, password)
       .then(() => {
         setPassword('');
+        setAuthError('');
         setStep('profile');
       })
-      .catch(error => Alert.alert('Could not create account', error instanceof Error ? error.message : 'Please try again.'))
+      .catch(error => {
+        const message = error instanceof Error ? error.message : 'Please try again.';
+        setAuthError(message);
+        Alert.alert('Could not create account', message);
+      })
       .finally(() => setSubmitting(false));
   }
 
@@ -161,7 +169,11 @@ async function completeProfile() {
       try { await loginDemoProfile(email); } catch { /* Profile data may be stored only in Firebase/web storage. */ }
       setStep(null);
       router.replace('/home');
-    } catch (error) { Alert.alert('Could not resume demo profile', error instanceof Error ? error.message : 'Please try again.'); }
+    } catch (error) {
+      const message = error instanceof Error ? error.message : 'Please try again.';
+      setAuthError(message);
+      Alert.alert('Could not log in', message);
+    }
     finally { setSubmitting(false); }
   }
 
@@ -325,6 +337,8 @@ async function completeProfile() {
                     onChangeText={setPassword}
                   />
 
+                  {!!authError && <Text style={styles.authError}>{authError}</Text>}
+
                   <MainButton
                     title={submitting ? 'Creating...' : 'Next'}
                     onPress={nextFromPassword}
@@ -463,6 +477,8 @@ async function completeProfile() {
                     onPress={() => { void login(); }}
                     disabled={submitting}
                   />
+
+                  {!!authError && <Text style={styles.authError}>{authError}</Text>}
 
                   <Text style={styles.orText}>or</Text>
 
@@ -633,6 +649,12 @@ const styles = StyleSheet.create({
   demoHint: {
     color: '#465FA5',
     fontSize: 13,
+    marginBottom: 12,
+  },
+  authError: {
+    color: '#B5414E',
+    fontSize: 14,
+    lineHeight: 20,
     marginBottom: 12,
   },
   orText: {
