@@ -1,7 +1,7 @@
 import { useFocusEffect } from 'expo-router';
 import { useCallback, useRef, useState } from 'react';
 import { AppState } from 'react-native';
-import { listGroups } from '@/services/demo-api';
+import { hasDemoBackend, listGroups } from '@/services/demo-api';
 import { ensureDemoProfile } from '@/storage/demo-profile';
 import type { DemoGroup } from '@/types/demo';
 
@@ -13,6 +13,14 @@ export function useDemoGroups() {
   const load = useCallback(async (force = false) => {
     const current = session.current;
     if (!current || current.controller.signal.aborted || (current.loading && !force) || AppState.currentState === 'background') return;
+    // GitHub Pages cannot reach the developer's Mac. Keep the static demo usable
+    // without showing a backend configuration error on the Home screen.
+    if (!hasDemoBackend()) {
+      setGroups([]);
+      setError('');
+      setLoaded(true);
+      return;
+    }
     const version = ++current.version;
     current.loading = true;
     try {

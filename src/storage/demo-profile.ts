@@ -108,3 +108,21 @@ export async function logoutDemoProfile() {
   await migration?.catch(() => undefined);
   await AsyncStorage.removeItem(DEMO_PROFILE_KEY);
 }
+
+export async function deleteDemoProfile() {
+  await migration?.catch(() => undefined);
+  const profile = await readDemoProfile();
+  if (!profile) return;
+
+  // Remove the LAN demo record when this build is connected to FastAPI. The
+  // static GitHub Pages demo has no server record, so local cleanup is enough.
+  if (!usesLocalWebDemo()) {
+    await demoRequest('/profiles/me', { method: 'DELETE', userId: profile.id });
+  }
+
+  await AsyncStorage.multiRemove([
+    DEMO_PROFILE_KEY,
+    `${VLOG_POSTS_KEY}:${profile.id}`,
+    `${CALENDAR_EVENTS_KEY}:${profile.id}`,
+  ]);
+}

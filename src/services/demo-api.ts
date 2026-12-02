@@ -10,6 +10,11 @@ export class DemoApiError extends Error {
   constructor(message: string, public status: number) { super(message); }
 }
 
+export function hasDemoBackend(): boolean {
+  const value = process.env.EXPO_PUBLIC_API_URL?.trim();
+  return Boolean(value && /^https?:\/\//i.test(value));
+}
+
 export function demoBaseUrl(): string {
   const value = process.env.EXPO_PUBLIC_API_URL?.trim().replace(/\/+$/, '');
   if (!value || !/^https?:\/\//i.test(value)) throw new Error('Set EXPO_PUBLIC_API_URL to your Mac’s backend address in .env.local.');
@@ -55,6 +60,10 @@ export async function createGroup(name: string): Promise<DemoGroup> {
 }
 export async function joinGroup(code: string): Promise<DemoGroup> {
   return normalizeGroup(await demoRequest<DemoGroup>('/groups/join', { method: 'POST', body: { code } }));
+}
+export type GroupInviteResult = { groupId: string; code: string; invited: number; sent: number; emailConfigured: boolean };
+export async function inviteToGroup(groupId: string, emails: string[]): Promise<GroupInviteResult> {
+  return demoRequest<GroupInviteResult>(`/groups/${groupId}/invites`, { method: 'POST', body: { emails } });
 }
 export async function updateGroup(id: string, changes: { name?: string; locked?: boolean }): Promise<DemoGroup> {
   return normalizeGroup(await demoRequest<DemoGroup>(`/groups/${id}`, { method: 'PATCH', body: changes }));

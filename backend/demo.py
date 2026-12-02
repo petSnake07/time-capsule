@@ -9,8 +9,10 @@ import json
 import re
 import secrets
 import sqlite3
+import smtplib
 import time
 import uuid
+from email.message import EmailMessage
 
 from fastapi import APIRouter, Form, Header, HTTPException, UploadFile
 from fastapi.responses import FileResponse
@@ -33,6 +35,10 @@ class GroupInput(BaseModel):
 
 class JoinInput(BaseModel):
     code: str = Field(min_length=1, max_length=20)
+
+
+class InviteInput(BaseModel):
+    emails: list[str] = Field(min_length=1, max_length=50)
 
 
 class GroupUpdate(BaseModel):
@@ -75,6 +81,12 @@ class DemoStore:
                     group_id TEXT NOT NULL REFERENCES groups(id) ON DELETE CASCADE,
                     vlog_id TEXT NOT NULL REFERENCES vlogs(id) ON DELETE CASCADE,
                     PRIMARY KEY(group_id, vlog_id)
+                );
+                CREATE TABLE IF NOT EXISTS group_invites (
+                    group_id TEXT NOT NULL REFERENCES groups(id) ON DELETE CASCADE,
+                    email TEXT NOT NULL,
+                    invited_at REAL NOT NULL,
+                    PRIMARY KEY(group_id, email)
                 );
             """)
 
@@ -157,6 +169,24 @@ def create_demo_router(root: Path, validate_video: Callable[[Path], None]) -> AP
                 raise HTTPException(409, "That demo email belongs to another profile.")
             return store.profile(store.user(db, x_demo_user), private=True)
 
+    @router.delete("/profiles/me")
+    def delete_profile(x_demo_user: str = Header()):
+        with store.connect() as db:
+            profile = store.user(db, x_demo_user)
+            photo = profile["photo"]
+            owned_groups = db.execute("SELECT id FROM groups WHERE creator_id=?", (x_demo_user,)).fetchall()
+            for group in owned_groups:
+                db.execute("DELETE FROM groups WHERE id=?", (group["id"],))
+            owned_vlogs = db.execute("SELECT id, file FROM vlogs WHERE user_id=?", (x_demo_user,)).fetchall()
+            db.execute("DELETE FROM vlogs WHERE user_id=?", (x_demo_user,))
+            db.execute("DELETE FROM members WHERE user_id=?", (x_demo_user,))
+            db.execute("DELETE FROM profiles WHERE id=?", (x_demo_user,))
+        for vlog in owned_vlogs:
+            (store.media / vlog["file"]).unlink(missing_ok=True)
+        if photo:
+            (store.media / photo).unlink(missing_ok=True)
+        return {"deleted": True}
+
     @router.put("/profiles/me/photo")
     def put_photo(file: UploadFile, x_demo_user: str = Header()):
         try:
@@ -237,6 +267,42 @@ def create_demo_router(root: Path, validate_video: Callable[[Path], None]) -> AP
                     raise HTTPException(409, "This group is locked. Ask a member to unlock it first.")
                 db.execute("INSERT INTO members VALUES(?,?,?)", (group["id"], x_demo_user, time.time()))
             return store.group(db, group["id"])
+
+    @router.post("/groups/{group_id}/invites")
+    def invite_to_group(group_id: str, body: InviteInput, x_demo_user: str = Header()):
+        cleaned = sorted({email.strip().lower() for email in body.emails if "@" in email.strip()})
+        if not cleaned:
+            raise HTTPException(422, "Enter at least one valid email address.")
+        with store.connect() as db:
+            store.member(db, group_id, x_demo_user)
+            group = db.execute("SELECT * FROM groups WHERE id=?", (group_id,)).fetchone()
+            if group["creator_id"] != x_demo_user:
+                raise HTTPException(403, "Only the group creator can send invitations.")
+            creator = store.user(db, x_demo_user)
+            for email in cleaned:
+                db.execute("INSERT OR REPLACE INTO group_invites(group_id,email,invited_at) VALUES(?,?,?)", (group_id, email, time.time()))
+            code = group["code"]
+
+        public_url = __import__("os").environ.get("PUBLIC_APP_URL", "")
+        subject = f"You're invited to join {group['name']} on TimeCapsule"
+        message = f"{creator['name']} invited you to join {group['name']} on TimeCapsule.\n\nGroup ID: {code}\n\nOpen the app and choose Join with code to join this group."
+        sent = 0
+        smtp_host = __import__("os").environ.get("SMTP_HOST")
+        if smtp_host:
+            port = int(__import__("os").environ.get("SMTP_PORT", "587"))
+            username = __import__("os").environ.get("SMTP_USERNAME", "")
+            password = __import__("os").environ.get("SMTP_PASSWORD", "")
+            sender = __import__("os").environ.get("SMTP_FROM", username or "noreply@timecapsule.app")
+            with smtplib.SMTP(smtp_host, port, timeout=20) as server:
+                if __import__("os").environ.get("SMTP_TLS", "1") != "0": server.starttls()
+                if username: server.login(username, password)
+                for email in cleaned:
+                    invite = EmailMessage()
+                    invite["Subject"], invite["From"], invite["To"] = subject, sender, email
+                    invite.set_content(message + (f"\n\nApp: {public_url}" if public_url else ""))
+                    server.send_message(invite)
+                    sent += 1
+        return {"groupId": group_id, "code": code, "invited": len(cleaned), "sent": sent, "emailConfigured": bool(smtp_host)}
 
     @router.get("/groups/{group_id}")
     def get_group(group_id: str, x_demo_user: str = Header()):

@@ -8,6 +8,7 @@ import {
   signInWithPopup,
   GoogleAuthProvider,
   signOut,
+  deleteUser,
   type User,
 } from 'firebase/auth';
 
@@ -73,4 +74,13 @@ export async function loginWithGoogle(): Promise<User> {
   }
   const credential = await signInWithPopup(firebaseAuth, new GoogleAuthProvider());
   return credential.user;
+}
+
+export async function logoutFirebaseAccount(): Promise<void> {
+  if (firebaseAuth.currentUser) await signOut(firebaseAuth);
+}
+
+export async function deleteFirebaseAccount(): Promise<void> {
+  const user = firebaseAuth.currentUser;
+  if (user) await deleteUser(user);
 }

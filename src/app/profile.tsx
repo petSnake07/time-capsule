@@ -2,7 +2,8 @@
 import Ionicons from '@expo/vector-icons/Ionicons';
 import * as ImagePicker from 'expo-image-picker';
 import { router } from 'expo-router';
-import { ensureDemoProfile, logoutDemoProfile, updateDemoProfile } from '@/storage/demo-profile';
+import { deleteFirebaseAccount, logoutFirebaseAccount } from '@/services/firebase';
+import { deleteDemoProfile, ensureDemoProfile, logoutDemoProfile, updateDemoProfile } from '@/storage/demo-profile';
 import { useEffect, useState } from 'react';
 
 import {
@@ -200,18 +201,48 @@ export default function ProfileScreen() {
     );
   }
 
+  async function performLogout() {
+    await logoutFirebaseAccount();
+    await logoutDemoProfile();
+    // Clear the current stack so Back cannot return to Home after logout.
+    if (router.canDismiss()) router.dismissAll();
+    router.replace('/');
+  }
+
   function confirmLogout() {
+    if (Platform.OS === 'web') {
+      if (window.confirm('Log out? Return to the signup screen?')) {
+        void performLogout().catch(() => window.alert('Unable to log out. Please try again.'));
+      }
+      return;
+    }
     Alert.alert('Log out?', 'Return to the signup screen?', [
       { text: 'Cancel', style: 'cancel' },
       {
         text: 'Log Out',
-        onPress: () => { void (async () => {
-          await logoutDemoProfile();
-          // Clear the current stack so Back cannot return to Home after logout.
-          if (router.canDismiss()) router.dismissAll();
-          router.replace('/');
-        })().catch(() => Alert.alert('Unable to log out', 'Please try again.')); },
+        onPress: () => { void performLogout().catch(() => Alert.alert('Unable to log out', 'Please try again.')); },
       },
+    ]);
+  }
+
+  async function performDeleteAccount() {
+    await deleteFirebaseAccount();
+    await deleteDemoProfile();
+    if (router.canDismiss()) router.dismissAll();
+    router.replace('/');
+  }
+
+  function confirmDeleteAccount() {
+    const message = 'Delete this account and its saved demo data? This cannot be undone.';
+    if (Platform.OS === 'web') {
+      if (window.confirm(message)) {
+        void performDeleteAccount().catch((error) => window.alert(error instanceof Error ? error.message : 'Unable to delete account.'));
+      }
+      return;
+    }
+    Alert.alert('Delete account?', message, [
+      { text: 'Cancel', style: 'cancel' },
+      { text: 'Delete', style: 'destructive', onPress: () => { void performDeleteAccount().catch((error) => Alert.alert('Unable to delete account', error instanceof Error ? error.message : 'Please try again.')); } },
     ]);
   }
 
@@ -334,8 +365,13 @@ export default function ProfileScreen() {
 
           <View style={styles.divider} />
 
-          {/* DELETE ACCOUNT - PLACEHOLDER */}
-          <View style={styles.settingsRow}>
+          {/* DELETE ACCOUNT */}
+          <Pressable
+            style={styles.settingsRow}
+            onPress={confirmDeleteAccount}
+            accessibilityRole="button"
+            accessibilityLabel="Delete account"
+          >
             <Ionicons
               name="trash-outline"
               size={23}
@@ -344,7 +380,7 @@ export default function ProfileScreen() {
             <Text style={styles.deleteText}>
               Delete Account
             </Text>
-          </View>
+          </Pressable>
         </View>
 
       </ScrollView>
