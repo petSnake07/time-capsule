@@ -13,6 +13,7 @@ import tempfile
 
 from fastapi import FastAPI, HTTPException, UploadFile
 from fastapi.responses import FileResponse
+from fastapi.middleware.cors import CORSMiddleware
 from starlette.background import BackgroundTask
 from demo import create_demo_router
 
@@ -20,6 +21,18 @@ app = FastAPI(title="TimeCapsule LAN demo")
 logger = logging.getLogger("uvicorn.error")
 MAX_UPLOAD_BYTES = 32 * 1024 * 1024
 MAX_DURATION = 3.5  # Allow container/audio rounding around a 3-second recording.
+
+# GitHub Pages hosts the frontend on a different origin than the API. Set
+# CORS_ORIGINS to the exact Pages origin in production, for example:
+# CORS_ORIGINS=https://beaniewen.github.io
+cors_origins = [origin.strip() for origin in os.environ.get("CORS_ORIGINS", "*").split(",") if origin.strip()]
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=cors_origins,
+    allow_credentials=False,
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
 
 
 def require_tools() -> None:
