@@ -190,6 +190,24 @@ async function completeProfile() {
   } finally { setSubmitting(false); }
 }
 
+  async function resumeOrCreateDemoProfile(user: { email: string | null; displayName: string | null; photoURL: string | null }) {
+    if (!user.email) throw new Error('Your Firebase account does not have an email address.');
+    try {
+      return await loginDemoProfile(user.email);
+    } catch {
+      // Firebase authentication and the shared FastAPI demo profile are
+      // separate systems. Create the missing demo record automatically so
+      // groups and calendar storage work immediately after login.
+      const fallbackName = user.displayName?.trim() || user.email.split('@')[0] || 'TimeCapsule user';
+      return registerDemoProfile({
+        name: fallbackName,
+        email: user.email,
+        birthday: '',
+        photoUri: user.photoURL,
+      });
+    }
+  }
+
   async function login() {
     if (submitting) return;
     if (!email.trim() || !password) {
@@ -198,8 +216,8 @@ async function completeProfile() {
     }
     setSubmitting(true);
     try {
-      await loginFirebaseAccount(email, password);
-      try { await loginDemoProfile(email); } catch { /* Profile data may be stored only in Firebase/web storage. */ }
+      const user = await loginFirebaseAccount(email, password);
+      await resumeOrCreateDemoProfile(user);
       setStep(null);
       router.replace('/home');
     } catch (error) {
@@ -215,9 +233,7 @@ async function completeProfile() {
     setSubmitting(true);
     try {
       const user = await loginWithGoogle();
-      if (user.email) {
-        try { await loginDemoProfile(user.email); } catch { /* Profile details can be completed later. */ }
-      }
+      await resumeOrCreateDemoProfile(user);
       setStep(null);
       router.replace('/home');
     } catch (error) {
