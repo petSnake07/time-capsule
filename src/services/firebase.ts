@@ -12,7 +12,7 @@ import {
 // These values identify the Firebase web app. They are safe to ship in a client
 // app; private service-account keys must never be placed here.
 const firebaseConfig = {
-  apiKey: 'AIzaSyBkbcpcFA64jSbkEjdZ8VzIjY1suIBjEzS8',
+  apiKey: 'AIzaSyBkbcpFA64jSbkEjdZ8VzIjY1suIBjEzS8',
   authDomain: 'timecapsule-59ff1.firebaseapp.com',
   projectId: 'timecapsule-59ff1',
   storageBucket: 'timecapsule-59ff1.firebasestorage.app',
