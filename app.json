@@ -4,7 +4,7 @@
     "slug": "timecapsule-learning",
     "version": "1.0.0",
     "orientation": "portrait",
-    "icon": "./assets/images/icon.png",
+    "icon": "./assets/images/timecapsule-icon.png",
     "scheme": "timecapsulelearning",
     "userInterfaceStyle": "automatic",
     "ios": {

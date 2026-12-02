@@ -5,6 +5,7 @@ import { useState } from 'react';
 
 import {
   Alert,
+  Image,
   Platform,
   Pressable,
   ScrollView,
@@ -35,9 +36,12 @@ export default function HomeScreen() {
         {/* HEADER */}
         <View style={styles.header}>
 
-          <Text style={styles.appTitle}>
-            TimeCapsule
-          </Text>
+          <Image
+            source={require('../../assets/images/timecapsule-logo.png')}
+            style={styles.appLogo}
+            resizeMode="contain"
+            accessibilityLabel="TimeCapsule"
+          />
 
           <View style={styles.headerActions}>
           <Pressable style={styles.notificationButton} onPress={() => setGroupActions(true)} accessibilityRole="button" accessibilityLabel="Create or join a vlog group"><Ionicons name="add" size={29} color="#465FA5" /></Pressable>
@@ -229,6 +233,10 @@ const styles = StyleSheet.create({
     color: '#262D42',
     letterSpacing: -1,
     flexShrink: 1,
+  },
+  appLogo: {
+    width: 155,
+    height: 48,
   },
 
   notificationButton: {

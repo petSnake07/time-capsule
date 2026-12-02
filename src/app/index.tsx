@@ -225,7 +225,12 @@ async function completeProfile() {
 
       {/* WELCOME TITLE */}
       <View style={styles.hero}>
-        <Text style={styles.brand}>TimeCapsule</Text>
+        <Image
+          source={require('../../assets/images/timecapsule-logo.png')}
+          style={styles.brandLogo}
+          resizeMode="contain"
+          accessibilityLabel="TimeCapsule"
+        />
         <Text style={styles.tagline}>
           Keep the little moments.
         </Text>
@@ -568,6 +573,10 @@ const styles = StyleSheet.create({
     }),
     color: '#262D42',
     letterSpacing: -1,
+  },
+  brandLogo: {
+    width: 310,
+    height: 165,
   },
   tagline: {
     marginTop: 12,
