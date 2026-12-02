@@ -1,6 +1,8 @@
 import { getApp, getApps, initializeApp } from 'firebase/app';
 import {
   getAuth,
+  reload,
+  sendEmailVerification,
   signInWithEmailAndPassword,
   createUserWithEmailAndPassword,
   signInWithPopup,
@@ -24,11 +26,45 @@ const app = getApps().length ? getApp() : initializeApp(firebaseConfig);
 export const firebaseAuth = getAuth(app);
 
 export async function createFirebaseAccount(email: string, password: string): Promise<User> {
-  return (await createUserWithEmailAndPassword(firebaseAuth, email.trim(), password)).user;
+  try {
+    const user = (await createUserWithEmailAndPassword(firebaseAuth, email.trim(), password)).user;
+    await sendEmailVerification(user);
+    return user;
+  } catch (error) {
+    // Allow a user who began signup but never verified to request a new email.
+    if (error && typeof error === 'object' && 'code' in error && error.code === 'auth/email-already-in-use') {
+      const user = (await signInWithEmailAndPassword(firebaseAuth, email.trim(), password)).user;
+      await reload(user);
+      if (!user.emailVerified) {
+        await sendEmailVerification(user);
+        return user;
+      }
+    }
+    throw error;
+  }
+}
+
+export async function isFirebaseEmailVerified(): Promise<boolean> {
+  const user = firebaseAuth.currentUser;
+  if (!user) return false;
+  await reload(user);
+  return firebaseAuth.currentUser?.emailVerified === true;
+}
+
+export async function resendFirebaseVerification(): Promise<void> {
+  const user = firebaseAuth.currentUser;
+  if (!user) throw new Error('Start account creation before requesting a verification email.');
+  await sendEmailVerification(user);
 }
 
 export async function loginFirebaseAccount(email: string, password: string): Promise<User> {
-  return (await signInWithEmailAndPassword(firebaseAuth, email.trim(), password)).user;
+  const user = (await signInWithEmailAndPassword(firebaseAuth, email.trim(), password)).user;
+  await reload(user);
+  if (!firebaseAuth.currentUser?.emailVerified) {
+    await signOut(firebaseAuth);
+    throw new Error('Please verify your email before logging in. Check your inbox or spam folder.');
+  }
+  return user;
 }
 
 export async function loginWithGoogle(): Promise<User> {

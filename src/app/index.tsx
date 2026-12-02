@@ -4,7 +4,13 @@ import { router } from 'expo-router';
 import { useState } from 'react';
 import { formatBirthdayInput } from '@/utils/birthday';
 import { loginDemoProfile, registerDemoProfile } from '@/storage/demo-profile';
-import { createFirebaseAccount, loginFirebaseAccount, loginWithGoogle } from '@/services/firebase';
+import {
+  createFirebaseAccount,
+  isFirebaseEmailVerified,
+  loginFirebaseAccount,
+  loginWithGoogle,
+  resendFirebaseVerification,
+} from '@/services/firebase';
 
 import {
     Alert,
@@ -52,6 +58,7 @@ export default function WelcomeScreen() {
   const [photoUri, setPhotoUri] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
   const [authError, setAuthError] = useState('');
+  const [verificationSent, setVerificationSent] = useState(false);
 
   // Start a fresh signup
   function startSignup() {
@@ -61,6 +68,7 @@ export default function WelcomeScreen() {
     setBirthday('');
     setPhotoUri(null);
     setAuthError('');
+    setVerificationSent(false);
     setStep('email');
   }
 
@@ -77,7 +85,7 @@ export default function WelcomeScreen() {
     setStep('verify');
   }
 
-  // STEP 2: Password authentication
+  // STEP 2: Password authentication and email verification
   function nextFromPassword() {
     if (password.length < 8 || !/[A-Za-z]/.test(password) || !/\d/.test(password)) {
       Alert.alert(
@@ -87,18 +95,43 @@ export default function WelcomeScreen() {
       return;
     }
 
+    if (verificationSent) {
+      setSubmitting(true);
+      void isFirebaseEmailVerified()
+        .then(verified => {
+          if (!verified) {
+            setAuthError('Your email is not verified yet. Open the Firebase email, then try again.');
+            return;
+          }
+          setPassword('');
+          setAuthError('');
+          setStep('profile');
+        })
+        .catch(error => setAuthError(error instanceof Error ? error.message : 'Could not check email verification.'))
+        .finally(() => setSubmitting(false));
+      return;
+    }
+
     setSubmitting(true);
     void createFirebaseAccount(email, password)
       .then(() => {
-        setPassword('');
+        setVerificationSent(true);
         setAuthError('');
-        setStep('profile');
       })
       .catch(error => {
         const message = error instanceof Error ? error.message : 'Please try again.';
         setAuthError(message);
         Alert.alert('Could not create account', message);
       })
+      .finally(() => setSubmitting(false));
+  }
+
+  function resendVerification() {
+    if (submitting) return;
+    setSubmitting(true);
+    void resendFirebaseVerification()
+      .then(() => setAuthError('A new verification email was sent.'))
+      .catch(error => setAuthError(error instanceof Error ? error.message : 'Could not resend the email.'))
       .finally(() => setSubmitting(false));
   }
 
@@ -327,28 +360,44 @@ async function completeProfile() {
                   </Text>
 
                   <Text style={styles.sheetTitle}>
-                    Create a password
+                    {verificationSent ? 'Verify your email' : 'Create a password'}
                   </Text>
 
                   <Text style={styles.description}>
-                    Use at least 8 characters with both letters and numbers.
+                    {verificationSent
+                      ? 'Open the verification link we sent, then return here.'
+                      : 'Use at least 8 characters with both letters and numbers.'}
                   </Text>
 
-                  <TextInput
-                    style={styles.input}
-                    placeholder="At least 8 characters"
-                    secureTextEntry
-                    value={password}
-                    onChangeText={setPassword}
-                  />
+                  {!verificationSent && (
+                    <TextInput
+                      style={styles.input}
+                      placeholder="At least 8 characters"
+                      secureTextEntry
+                      value={password}
+                      onChangeText={setPassword}
+                    />
+                  )}
+
+                  {verificationSent && (
+                    <Text style={styles.demoHint}>
+                      Check your inbox and spam folder for the Firebase verification email.
+                    </Text>
+                  )}
 
                   {!!authError && <Text style={styles.authError}>{authError}</Text>}
 
                   <MainButton
-                    title={submitting ? 'Creating...' : 'Next'}
+                    title={submitting ? 'Checking...' : verificationSent ? 'I verified my email — Next' : 'Create account'}
                     onPress={nextFromPassword}
                     disabled={submitting}
                   />
+
+                  {verificationSent && (
+                    <Pressable disabled={submitting} onPress={resendVerification}>
+                      <Text style={styles.resendText}>Resend verification email</Text>
+                    </Pressable>
+                  )}
                 </>
               )}
 
@@ -446,7 +495,7 @@ async function completeProfile() {
                 </View>
               )}
 
-              {/* Resume an existing demo identity; no password authentication yet. */}
+              {/* Resume an existing Firebase account. */}
               {step === 'login' && (
                 <>
                   <Text style={styles.stepLabel}>WELCOME BACK</Text>
@@ -665,6 +714,13 @@ const styles = StyleSheet.create({
     fontSize: 14,
     lineHeight: 20,
     marginBottom: 12,
+  },
+  resendText: {
+    color: '#465FA5',
+    textAlign: 'center',
+    fontSize: 15,
+    fontWeight: '600',
+    paddingVertical: 14,
   },
   orText: {
     color: '#777D8C',
