@@ -225,6 +225,24 @@ async function completeProfile() {
     } finally { setSubmitting(false); }
   }
 
+  async function createWithGoogle() {
+    if (submitting) return;
+    setSubmitting(true);
+    try {
+      const user = await loginWithGoogle();
+      setEmail(user.email ?? '');
+      setName(user.displayName ?? '');
+      setPhotoUri(user.photoURL ?? null);
+      setPassword('');
+      setAuthError('');
+      setStep('profile');
+    } catch (error) {
+      const message = error instanceof Error ? error.message : 'Please try again.';
+      setAuthError(message);
+      Alert.alert('Google account creation failed', message);
+    } finally { setSubmitting(false); }
+  }
+
 
   return (
     <SafeAreaView style={styles.container}>
@@ -349,6 +367,16 @@ async function completeProfile() {
                     title="Next"
                     onPress={nextFromEmail}
                   />
+
+                  <Text style={styles.orText}>or</Text>
+
+                  <Pressable
+                    style={styles.googleButton}
+                    disabled={submitting}
+                    onPress={() => { void createWithGoogle(); }}
+                  >
+                    <Text style={styles.googleButtonText}>Create account with Google</Text>
+                  </Pressable>
                 </>
               )}
 
